@@ -53,6 +53,7 @@ let timer: ReturnType<typeof setInterval>;
 
 
 let currentGame = "";
+let presenceGeneration = 0;
 let busy = false;
 let enabled = false;
 
@@ -89,7 +90,47 @@ function matchExecutable(
     return expected === exe ? 1 : 0;
 }
 
+let gameIndex = new Map<string, DetectableGame[]>();
+let indexedCatalog: DetectableGame[] | undefined;
+let indexUpdatedAt = 0;
+
+function getGameIndex() {
+    const catalog = GameStore.games ?? [];
+
+    if (catalog === indexedCatalog &&
+        Date.now() - indexUpdatedAt < 60000) {
+        return gameIndex;
+    }
+
+    const nextIndex = new Map<string, DetectableGame[]>();
+
+    for (const game of catalog) {
+        for (const entry of game.executables ?? []) {
+            if (entry.os !== "win32" || entry.isLauncher)
+                continue;
+
+            const exe = normalizeExe(entry.name);
+            const games = nextIndex.get(exe) ?? [];
+
+            if (!games.includes(game))
+                games.push(game);
+
+            nextIndex.set(exe, games);
+        }
+    }
+
+    gameIndex = nextIndex;
+    indexedCatalog = catalog;
+    indexUpdatedAt = Date.now();
+
+    if (settings.store.debugLogging)
+        console.log("[AutoRPC] Indexed executables:", gameIndex.size);
+
+    return gameIndex;
+}
+
 function clearPresence() {
+    presenceGeneration++;
     currentGame = "";
 
     FluxDispatcher.dispatch({
@@ -116,13 +157,13 @@ async function updatePresence() {
             return;
         }
 
-        const catalog = Array.from(GameStore.games ?? []);
+        const index = getGameIndex();
         const matches = [];
 
         for (const process of data.games) {
             const exe = normalizeExe(process.executable);
 
-            const ranked = catalog.map(game => ({
+            const ranked = (index.get(exe) ?? []).map(game => ({
                 game,
                 score: Math.max(
                     0,
@@ -171,53 +212,69 @@ async function updatePresence() {
 
         if (key === currentGame) return;
 
-        let artwork: string | undefined;
+        const generation = ++presenceGeneration;
+        const startedAt = Date.now();
 
-        try {
-            const result = settings.store.steamArtwork
-                ? await Native.searchSteamArtwork(game.name)
-                : null;
-
-            if (result?.url) {
-                [artwork] = await ApplicationAssetUtils.fetchAssetIds(
-                    game.id,
-                    [result.url]
-                );
-
-                console.log(
-                    "[AutoRPC] Steam artwork:",
-                    result.name,
-                    result.appId
-                );
+        const activity = {
+            name: game.name,
+            application_id: game.id,
+            type: 0 as const,
+            details: "Playing via CrossOver",
+            timestamps: {
+                start: startedAt
             }
-        } catch (error) {
-            console.error("[AutoRPC] Artwork error:", error);
-        }
-
-        if (!enabled) return;
-
+        };
 
         FluxDispatcher.dispatch({
             type: "LOCAL_ACTIVITY_UPDATE",
             socketId: "GamePresence",
-            activity: {
-                name: game.name,
-                application_id: game.id,
-                type: 0,
-                details: "Playing via CrossOver",
-                ...(artwork ? {
-                    assets: {
-                        large_image: artwork,
-                        large_text: game.name
-                    }
-                } : {}),
-                timestamps: {
-                    start: Date.now()
-                }
-            }
+            activity
         });
 
         currentGame = key;
+
+        if (settings.store.steamArtwork) {
+            void (async () => {
+                try {
+                    const result = await Native.searchSteamArtwork(game.name);
+
+                    if (!result?.url ||
+                        !enabled ||
+                        generation !== presenceGeneration ||
+                        currentGame !== key) return;
+
+                    const [artwork] =
+                        await ApplicationAssetUtils.fetchAssetIds(
+                            game.id,
+                            [result.url]
+                        );
+
+                    if (!artwork ||
+                        !enabled ||
+                        generation !== presenceGeneration ||
+                        currentGame !== key ||
+                        !settings.store.steamArtwork) return;
+
+                    FluxDispatcher.dispatch({
+                        type: "LOCAL_ACTIVITY_UPDATE",
+                        socketId: "GamePresence",
+                        activity: {
+                            ...activity,
+                            assets: {
+                                large_image: artwork,
+                                large_text: game.name
+                            }
+                        }
+                    });
+
+                    if (settings.store.debugLogging)
+                        console.log("[AutoRPC] Artwork loaded:", game.name);
+
+                } catch (error) {
+                    console.error("[AutoRPC] Artwork error:", error);
+                }
+            })();
+        }
 
         if (settings.store.debugLogging)
             console.log("[AutoRPC]", process.executable, game.name);

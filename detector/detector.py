@@ -5,6 +5,63 @@ import json
 import re
 from concurrent.futures import ThreadPoolExecutor
 
+import sys
+import logging
+from logging.handlers import RotatingFileHandler
+
+LOG_DIR = os.path.expanduser(
+    "~/Library/Application Support/AutoRPC/logs"
+)
+
+os.makedirs(LOG_DIR, exist_ok=True)
+
+def create_logger(name, filename):
+    logger = logging.getLogger(name)
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+
+    handler = RotatingFileHandler(
+        os.path.join(LOG_DIR, filename),
+        maxBytes=1024 * 1024,
+        backupCount=3,
+        encoding="utf-8"
+    )
+
+    handler.setFormatter(logging.Formatter(
+        "%(asctime)s - %(message)s"
+    ))
+
+    logger.addHandler(handler)
+    return logger
+
+class LogStream:
+    def __init__(self, logger):
+        self.logger = logger
+        self.buffer = ""
+
+    def write(self, message):
+        self.buffer += message
+        while "\n" in self.buffer:
+            line, self.buffer = self.buffer.split("\n", 1)
+            if line.strip():
+                self.logger.info(line)
+        return len(message)
+
+    def flush(self):
+        if self.buffer.strip():
+            self.logger.info(self.buffer)
+        self.buffer = ""
+
+sys.stdout = LogStream(
+    create_logger("autorpc.output", "detector.log")
+)
+
+sys.stderr = LogStream(
+    create_logger("autorpc.error", "detector-error.log")
+)
+
+
+
 WINE = next(
     (
         path for path in [
