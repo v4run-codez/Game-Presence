@@ -12,6 +12,7 @@ dist/
 
 # Runtime data
 activity.json
+sessions.json
 artwork-cache.json
 logs/
 *.log
@@ -22,3 +23,6 @@ logs/
 .env.*
 config.local.json
 *.backup.*
+*.bak
+*-before-*
+old-plugin.txt
